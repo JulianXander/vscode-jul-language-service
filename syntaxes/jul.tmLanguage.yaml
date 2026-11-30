@@ -14,16 +14,17 @@ repository:
         captures:
           2:
             name: keyword.operator.expression.float.jul
-      # Embedded languages
+      # Embedded languages: Die Kennung steht vor dem §, einzeilig (html§<b>§) und mehrzeilig
+      # (html§ mit Zeilenumbruch).
       # https://github.com/microsoft/vscode/blob/main/extensions/markdown-basics/syntaxes/markdown.tmLanguage.json#L959
       # html Text
       - name: meta.embedded.block
-        begin: (§)(html)\n
+        begin: \b(html)(§)
         beginCaptures:
           "1":
-            name: constant.character.escape.jul
-          "2":
             name: string.jul
+          "2":
+            name: constant.character.escape.jul
         end: (§)(?![(§#])
         endCaptures:
           "1":
@@ -42,12 +43,12 @@ repository:
               - include: text.html.basic
       # js Text
       - name: meta.embedded.block
-        begin: (§)(js)\n
+        begin: \b(js)(§)
         beginCaptures:
           "1":
-            name: constant.character.escape.jul
-          "2":
             name: string.jul
+          "2":
+            name: constant.character.escape.jul
         end: (§)(?![(§#])
         endCaptures:
           "1":
@@ -69,12 +70,12 @@ repository:
       # Gruppe endet zusätzlich vor dem schließenden §, damit eine offene Gruppe beim Tippen nicht
       # den Rest der Datei einfärbt.
       - name: meta.embedded.block
-        begin: (§)(regex)\n
+        begin: \b(regex)(§)
         beginCaptures:
           "1":
-            name: constant.character.escape.jul
-          "2":
             name: string.jul
+          "2":
+            name: constant.character.escape.jul
         end: (§)(?![(§#])
         endCaptures:
           "1":
@@ -82,6 +83,20 @@ repository:
         patterns:
           - include: "#textContent"
           - include: "#regexContent"
+      # Text mit einer anderen Kennung (sql, unbekannte): Kennung und Text ohne eigene Färbung
+      - name: string.jul
+        begin: \b([a-zA-Z][0-9a-zA-Z]*)(§)
+        beginCaptures:
+          "1":
+            name: string.jul
+          "2":
+            name: constant.character.escape.jul
+        end: (§)(?![(§#])
+        endCaptures:
+          "1":
+            name: constant.character.escape.jul
+        patterns:
+          - include: "#textContent"
       # plain Text
       - name: string.jul
         begin: §

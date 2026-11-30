@@ -23,13 +23,13 @@
         },
         {
           "name": "meta.embedded.block",
-          "begin": "(§)(html)\\n",
+          "begin": "\\b(html)(§)",
           "beginCaptures": {
             "1": {
-              "name": "constant.character.escape.jul"
+              "name": "string.jul"
             },
             "2": {
-              "name": "string.jul"
+              "name": "constant.character.escape.jul"
             }
           },
           "end": "(§)(?![(§#])",
@@ -66,13 +66,13 @@
         },
         {
           "name": "meta.embedded.block",
-          "begin": "(§)(js)\\n",
+          "begin": "\\b(js)(§)",
           "beginCaptures": {
             "1": {
-              "name": "constant.character.escape.jul"
+              "name": "string.jul"
             },
             "2": {
-              "name": "string.jul"
+              "name": "constant.character.escape.jul"
             }
           },
           "end": "(§)(?![(§#])",
@@ -109,13 +109,13 @@
         },
         {
           "name": "meta.embedded.block",
-          "begin": "(§)(regex)\\n",
+          "begin": "\\b(regex)(§)",
           "beginCaptures": {
             "1": {
-              "name": "constant.character.escape.jul"
+              "name": "string.jul"
             },
             "2": {
-              "name": "string.jul"
+              "name": "constant.character.escape.jul"
             }
           },
           "end": "(§)(?![(§#])",
@@ -130,6 +130,29 @@
             },
             {
               "include": "#regexContent"
+            }
+          ]
+        },
+        {
+          "name": "string.jul",
+          "begin": "\\b([a-zA-Z][0-9a-zA-Z]*)(§)",
+          "beginCaptures": {
+            "1": {
+              "name": "string.jul"
+            },
+            "2": {
+              "name": "constant.character.escape.jul"
+            }
+          },
+          "end": "(§)(?![(§#])",
+          "endCaptures": {
+            "1": {
+              "name": "constant.character.escape.jul"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#textContent"
             }
           ]
         },
