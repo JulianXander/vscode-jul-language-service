@@ -3,14 +3,19 @@ import { existsSync, readFileSync, realpathSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { delimiter, dirname, join } from 'path';
 import {
+	BranchCoverage,
 	CancellationToken,
 	debug,
 	DebugSession,
+	DeclarationCoverage,
 	Disposable,
 	ExtensionContext,
+	FileCoverage,
+	FileCoverageDetail,
 	Location,
 	Position,
 	Range,
+	StatementCoverage,
 	TestController,
 	TestItem,
 	TestMessage,
@@ -78,11 +83,52 @@ type ReportEvent =
 		failureLocation?: ReportLocation;
 	}
 	| {
+		type: 'coverage';
+		coveredCount: number;
+		functionCount: number;
+		files: ReportFileCoverage[];
+	}
+	| {
 		type: 'finished';
 		testCount: number;
 		failedCount: number;
 		skippedCount: number;
 	};
+
+/**
+ * Wie ReportPosition in compiler.ts des Compilers: 1-basiert.
+ */
+interface ReportPosition {
+	row: number;
+	column: number;
+}
+
+/**
+ * Wie ReportFileCoverage in compiler.ts des Compilers.
+ */
+interface ReportFileCoverage {
+	file: string;
+	functions: {
+		name?: string;
+		start: ReportPosition;
+		end: ReportPosition;
+		count: number;
+	}[];
+	branchings: {
+		start: ReportPosition;
+		end: ReportPosition;
+		/**
+		 * Indizes in functions.
+		 */
+		arms: number[];
+	}[];
+	lines: {
+		row: number;
+		count: number;
+	}[];
+}
+
+type RunMode = 'run' | 'debug' | 'coverage';
 
 /**
  * Ein Aufruf von jul test: ein Projekt, und entweder ganze Dateien oder einzelne Tests. Beides
@@ -117,13 +163,19 @@ export function registerTestExplorer(context: ExtensionContext, client: Language
 	controller.createRunProfile(
 		'Run',
 		TestRunProfileKind.Run,
-		(request, token) => runTests(controller, request, token, false),
+		(request, token) => runTests(controller, request, token, 'run'),
 		true);
 	controller.createRunProfile(
 		'Debug',
 		TestRunProfileKind.Debug,
-		(request, token) => runTests(controller, request, token, true),
+		(request, token) => runTests(controller, request, token, 'debug'),
 		true);
+	const coverageProfile = controller.createRunProfile(
+		'Coverage',
+		TestRunProfileKind.Coverage,
+		(request, token) => runTests(controller, request, token, 'coverage'),
+		true);
+	coverageProfile.loadDetailedCoverage = async (_run, fileCoverage) => coverageDetails.get(fileCoverage) ?? [];
 }
 
 //#region Baum
@@ -169,9 +221,11 @@ async function runTests(
 	controller: TestController,
 	request: TestRunRequest,
 	token: CancellationToken,
-	debugMode: boolean,
+	mode: RunMode,
 ): Promise<void> {
 	const run = controller.createTestRun(request);
+	// Je Datei über alle Aufrufe des Laufs, siehe mergeFileCoverage.
+	const coverageByFile = new Map<string, ReportFileCoverage>();
 	try {
 		const cliPath = findGlobalJulCli();
 		const invocations = getInvocations(controller, request, run);
@@ -186,8 +240,11 @@ async function runTests(
 				invocation.items.forEach(item => run.skipped(item));
 				continue;
 			}
-			await runInvocation(controller, invocation, cliPath, run, token, debugMode);
+			await runInvocation(controller, invocation, cliPath, run, token, mode, coverageByFile);
 		}
+		coverageByFile.forEach(fileCoverage => {
+			run.addCoverage(toFileCoverage(fileCoverage));
+		});
 	}
 	finally {
 		run.end();
@@ -303,7 +360,8 @@ async function runInvocation(
 	cliPath: string,
 	run: TestRun,
 	token: CancellationToken,
-	debugMode: boolean,
+	mode: RunMode,
+	coverageByFile: Map<string, ReportFileCoverage>,
 ): Promise<void> {
 	const reportPath = join(tmpdir(), `jul-test-report-${process.pid}-${reportCounter++}.jsonl`);
 	const args = [
@@ -312,14 +370,23 @@ async function runInvocation(
 		'--report', reportPath,
 		...[...invocation.files].flatMap(file => ['--file', file]),
 		...[...invocation.names ?? []].flatMap(name => ['--name', name]),
+		...mode === 'coverage' ? ['--coverage'] : [],
 	];
 	const cwd = dirname(invocation.configPath);
 	invocation.items.forEach(item => run.started(item));
 	try {
-		const failureText = debugMode
+		const failureText = mode === 'debug'
 			? await runDebugSession(cliPath, args, cwd, token)
 			: await runProcess(cliPath, args, cwd, run, token);
-		applyReport(controller, invocation, readReport(reportPath), failureText, run);
+		const events = readReport(reportPath);
+		applyReport(controller, invocation, events, failureText, run);
+		events.forEach(event => {
+			if (event.type === 'coverage') {
+				event.files.forEach(fileCoverage => {
+					mergeFileCoverage(coverageByFile, fileCoverage);
+				});
+			}
+		});
 	}
 	finally {
 		rmSync(reportPath, { force: true });
@@ -484,6 +551,9 @@ function applyReport(
 					});
 				return;
 			}
+			case 'coverage':
+				// Gesammelt über alle Aufrufe des Laufs, siehe runInvocation.
+				return;
 			case 'finished':
 				finished = true;
 				return;
@@ -527,3 +597,70 @@ function toLocation(location: ReportLocation): Location {
 }
 
 //#endregion Ausführen
+
+//#region Coverage
+
+/**
+ * Die Details je FileCoverage, geladen erst, wenn VSCode eine Datei einfärbt.
+ */
+const coverageDetails = new WeakMap<FileCoverage, FileCoverageDetail[]>();
+
+/**
+ * Ein Lauf kann jul test mehrmals aufrufen (ganze Dateien und einzelne Tests, mehrere Projekte).
+ * Jeder Aufruf misst dieselben Dateien des Projekts, die Zahlen addieren sich. Hat sich eine Datei
+ * zwischen zwei Aufrufen geändert, passen die Funktionen nicht mehr zusammen, dann gilt der letzte.
+ */
+function mergeFileCoverage(coverageByFile: Map<string, ReportFileCoverage>, fileCoverage: ReportFileCoverage): void {
+	const fileId = getFileId(fileCoverage.file);
+	const previous = coverageByFile.get(fileId);
+	if (!previous
+		|| previous.functions.length !== fileCoverage.functions.length) {
+		coverageByFile.set(fileId, fileCoverage);
+		return;
+	}
+	const previousLineCounts = new Map(previous.lines.map(line => [line.row, line.count]));
+	coverageByFile.set(fileId, {
+		...fileCoverage,
+		functions: fileCoverage.functions.map((coveredFunction, index) => ({
+			...coveredFunction,
+			count: coveredFunction.count + previous.functions[index]!.count,
+		})),
+		lines: fileCoverage.lines.map(line => ({
+			row: line.row,
+			count: line.count + (previousLineCounts.get(line.row) ?? 0),
+		})),
+	});
+}
+
+/**
+ * Zeilen als StatementCoverage, die Arme eines Branchings als BranchCoverage an der Zeile, in der
+ * das Branching beginnt, benannte Funktionen als DeclarationCoverage.
+ */
+function toFileCoverage(fileCoverage: ReportFileCoverage): FileCoverage {
+	const statementsByRow = new Map<number, StatementCoverage>(fileCoverage.lines.map(line =>
+		[line.row, new StatementCoverage(line.count, new Position(line.row - 1, 0))]));
+	fileCoverage.branchings.forEach(branching => {
+		let statement = statementsByRow.get(branching.start.row);
+		if (!statement) {
+			statement = new StatementCoverage(0, new Position(branching.start.row - 1, 0));
+			statementsByRow.set(branching.start.row, statement);
+		}
+		statement.branches.push(...branching.arms.map(arm => {
+			const coveredFunction = fileCoverage.functions[arm]!;
+			return new BranchCoverage(coveredFunction.count, toRange(coveredFunction));
+		}));
+	});
+	const declarations = fileCoverage.functions
+		.filter(coveredFunction => coveredFunction.name !== undefined)
+		.map(coveredFunction => new DeclarationCoverage(coveredFunction.name!, coveredFunction.count, toRange(coveredFunction)));
+	const details: FileCoverageDetail[] = [...statementsByRow.values(), ...declarations];
+	const result = FileCoverage.fromDetails(Uri.file(fileCoverage.file), details);
+	coverageDetails.set(result, details);
+	return result;
+}
+
+function toRange(range: { start: ReportPosition; end: ReportPosition; }): Range {
+	return new Range(range.start.row - 1, range.start.column - 1, range.end.row - 1, range.end.column - 1);
+}
+
+//#endregion Coverage
