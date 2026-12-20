@@ -90,7 +90,7 @@
 				"skipFiles": [
 					"<node_internals>/**",
 					"**/jul-compiler/out/**",
-					"**/out/runtime.js"
+					"**/jul-compiler/src/runtime/**"
 				]
 			},
 			"editor.semanticTokenColorCustomizations": {
